@@ -1,0 +1,18 @@
+{
+  "name": "Offset \u2014 channel-memory planner",
+  "short_name": "Offset",
+  "description": "Prepare frequency, duplex and CTCSS channel memories locally. Not a radio controller or a frequency authorization service.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#eeede7",
+  "theme_color": "#263338",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
