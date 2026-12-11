@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { exportChannelBank, type ChannelBank } from './domain/bank';
 import { normalizeChannel, type ChannelDraft } from './domain/channels';
 import App from './App';
@@ -227,6 +227,114 @@ describe('Offset memory workbench', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/json/i);
     expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').channels).toHaveLength(1);
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('saves a named checkpoint across reload and restores exact IDs after confirmation', async () => {
+    seed();
+    const first = render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Files & backup' }));
+    fireEvent.change(screen.getByLabelText('Checkpoint name'), { target: { value: 'Before editing' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save checkpoint' }));
+    const archive = JSON.parse(localStorage.getItem('offset.checkpoints.v1') ?? '{}');
+    expect(archive.checkpoints[0].name).toBe('Before editing');
+    expect(archive.checkpoints[0].bank.channels[0]).toMatchObject({ id: 'alpha', slot: 1, name: 'Memory A' });
+    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').name).toBe('Local plan');
+    first.unmount();
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Memory A (slot 1)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete memory' }));
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').channels).toHaveLength(0));
+    fireEvent.click(screen.getByRole('button', { name: 'Files & backup' }));
+    expect(screen.getByText('Before editing')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Load checkpoint Before editing' }));
+    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').channels).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Load this checkpoint' }));
+    expect(await screen.findByRole('cell', { name: /Memory A/ })).toBeInTheDocument();
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').channels[0]).toMatchObject({ id: 'alpha', slot: 1, name: 'Memory A' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Files & backup' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete checkpoint Before editing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete checkpoint' }));
+    expect(JSON.parse(localStorage.getItem('offset.checkpoints.v1') ?? '{}').checkpoints).toHaveLength(0);
+    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').channels[0].id).toBe('alpha');
+  });
+
+  it('blocks a stale checkpoint write without replacing the other tab archive', async () => {
+    seed();
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Files & backup' }));
+    const otherText = JSON.stringify({ schema: 'offset.checkpoints', version: 1, checkpoints: [] });
+    localStorage.setItem('offset.checkpoints.v1', otherText);
+    fireEvent.change(screen.getByLabelText('Checkpoint name'), { target: { value: 'Stale tab checkpoint' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save checkpoint' }));
+    expect(await screen.findByText(/Another tab changed checkpoints/)).toBeInTheDocument();
+    expect(localStorage.getItem('offset.checkpoints.v1')).toBe(otherText);
+    expect(screen.getByRole('button', { name: 'Save checkpoint' })).toBeDisabled();
+    expect(screen.getByLabelText('Checkpoint name')).toHaveValue('Stale tab checkpoint');
+  });
+
+  it('preserves unreadable checkpoint data until deliberate isolated recovery', () => {
+    seed();
+    localStorage.setItem('offset.checkpoints.v1', '{broken-checkpoints');
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Files & backup' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Unreadable checkpoint data has not been overwritten');
+    expect(localStorage.getItem('offset.checkpoints.v1')).toBe('{broken-checkpoints');
+    expect(screen.getByRole('button', { name: 'Save checkpoint' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Replace unreadable checkpoints' }));
+    expect(localStorage.getItem('offset.checkpoints.v1')).toBe('{broken-checkpoints');
+    fireEvent.click(screen.getByRole('button', { name: 'Replace checkpoint data' }));
+    expect(JSON.parse(localStorage.getItem('offset.checkpoints.v1') ?? '{}').checkpoints).toHaveLength(0);
+    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').channels[0].id).toBe('alpha');
+  });
+
+  it('keeps existing checkpoints and the bank intact when checkpoint writes fail', async () => {
+    seed();
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Files & backup' }));
+    fireEvent.change(screen.getByLabelText('Checkpoint name'), { target: { value: 'Before editing' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save checkpoint' }));
+    const archiveBeforeFailure = localStorage.getItem('offset.checkpoints.v1');
+    const bankBeforeFailure = localStorage.getItem(KEY);
+    const originalWrite = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function(this: Storage, key: string, value: string) {
+      if (key === 'offset.checkpoints.v1') throw new Error('Checkpoint quota for tests');
+      return originalWrite.call(this, key, value);
+    });
+    fireEvent.change(screen.getByLabelText('Checkpoint name'), { target: { value: 'Failed new checkpoint' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save checkpoint' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Checkpoint quota for tests');
+    expect(localStorage.getItem('offset.checkpoints.v1')).toBe(archiveBeforeFailure);
+    expect(localStorage.getItem(KEY)).toBe(bankBeforeFailure);
+    expect(screen.getByLabelText('Checkpoint name')).toHaveValue('Failed new checkpoint');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete checkpoint Before editing' }));
+    const dialog = screen.getByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete checkpoint' }));
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Checkpoint quota for tests');
+    expect(localStorage.getItem('offset.checkpoints.v1')).toBe(archiveBeforeFailure);
+    expect(localStorage.getItem(KEY)).toBe(bankBeforeFailure);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep checkpoint' }));
+    expect(screen.getByText('Before editing')).toBeInTheDocument();
+  });
+
+  it('preserves unreadable checkpoint bytes and bank bytes when isolated recovery fails', () => {
+    seed();
+    localStorage.setItem('offset.checkpoints.v1', '{broken-checkpoints');
+    const bankBeforeFailure = localStorage.getItem(KEY);
+    const originalWrite = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function(this: Storage, key: string, value: string) {
+      if (key === 'offset.checkpoints.v1') throw new Error('Checkpoint quota for tests');
+      return originalWrite.call(this, key, value);
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Files & backup' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Replace unreadable checkpoints' }));
+    const dialog = screen.getByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Replace checkpoint data' }));
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Checkpoint quota for tests');
+    expect(localStorage.getItem('offset.checkpoints.v1')).toBe('{broken-checkpoints');
+    expect(localStorage.getItem(KEY)).toBe(bankBeforeFailure);
+    expect(screen.getByRole('button', { name: 'Save checkpoint' })).toBeDisabled();
   });
 
   it('has no automated semantic accessibility violations on the populated workspace', async () => {

@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type SetStateAction } from 'react';
 import { ChannelEditor } from './components/ChannelEditor';
+import { CheckpointPanel } from './components/CheckpointPanel';
 import { FrequencyDiagram } from './components/FrequencyDiagram';
 import { deleteChannel, exportChannelBank, mergeChannelBanks, moveChannel, parseChannelBank, upsertChannel, type ChannelBank, type MergeResult } from './domain/bank';
 import { deriveTxHz, formatMHz, MAX_CHANNELS, normalizeChannel, parseFrequencyHz, type Channel, type ChannelDraft, type ChannelErrors } from './domain/channels';
 import { exportMemoryCsv, parseMemoryCsv } from './domain/csv';
 import { downloadText, readTextFile } from './files';
+import { addCheckpoint, CHECKPOINTS_KEY, deleteCheckpoint, emptyCheckpointStore, exportCheckpointStore, parseCheckpointStore, restoreCheckpoint, type ChannelCheckpoint, type CheckpointStore } from './domain/checkpoints';
 
 const STORAGE_KEY = 'offset.bank.v1';
 
 type View = 'channels' | 'files';
 type FileKind = 'csv' | 'json';
-type PendingConfirmation = { kind: 'reset' } | { kind: 'delete'; channel: Channel };
+type PendingConfirmation = { kind: 'reset' } | { kind: 'delete'; channel: Channel } | { kind: 'checkpoint-restore' | 'checkpoint-delete'; checkpoint: ChannelCheckpoint } | { kind: 'replace-checkpoints' };
 type ImportPreview = { incoming: ChannelBank; merge: MergeResult; snapshot: string; filename: string; kind: FileKind };
 
 function emptyBank(name = 'My memory plan'): ChannelBank {
@@ -53,8 +55,20 @@ function toneLabel(channel: Channel): string {
   return `TX ${channel.txToneHz.toFixed(1)} / RX ${channel.rxToneHz.toFixed(1)} Hz`;
 }
 
+function loadCheckpointState() {
+  try {
+    const raw = localStorage.getItem(CHECKPOINTS_KEY);
+    if (raw === null) return { store: emptyCheckpointStore(), raw, corruptText: null as string | null, warning: '', blocked: false };
+    try { return { store: parseCheckpointStore(raw), raw, corruptText: null as string | null, warning: '', blocked: false }; }
+    catch (error) { return { store: emptyCheckpointStore(), raw, corruptText: raw, warning: error instanceof Error ? error.message : 'Saved checkpoints could not be read.', blocked: true }; }
+  } catch {
+    return { store: emptyCheckpointStore(), raw: null as string | null, corruptText: null as string | null, warning: 'Checkpoint storage is unavailable. Existing data was not changed.', blocked: true };
+  }
+}
+
 export default function App() {
   const [initial] = useState(loadBank);
+  const [checkpointInitial] = useState(loadCheckpointState);
   const [bank, setBankState] = useState(initial.bank);
   const [corruptText, setCorruptText] = useState(initial.corruptText);
   const [tabConflict, setTabConflict] = useState(false);
@@ -76,6 +90,12 @@ export default function App() {
   const [replaceAcknowledged, setReplaceAcknowledged] = useState(false);
   const bankReference = useRef(bank);
   const savedTextReference = useRef(storedBankText().value);
+  const [checkpoints, setCheckpoints] = useState<CheckpointStore>(checkpointInitial.store);
+  const checkpointReference = useRef(checkpointInitial.store);
+  const checkpointTextReference = useRef(checkpointInitial.raw);
+  const [checkpointWarning, setCheckpointWarning] = useState(checkpointInitial.warning);
+  const [checkpointBlocked, setCheckpointBlocked] = useState(checkpointInitial.blocked);
+  const [checkpointCorruptText, setCheckpointCorruptText] = useState(checkpointInitial.corruptText);
   const readSequence = useRef(0);
   bankReference.current = bank;
 
@@ -94,6 +114,46 @@ export default function App() {
     bankReference.current = candidate;
     setBankState(candidate);
     return true;
+  }
+
+  function persistCheckpoints(next: CheckpointStore): boolean {
+    try {
+      if (localStorage.getItem(CHECKPOINTS_KEY) !== checkpointTextReference.current) {
+        setCheckpointBlocked(true);
+        setCheckpointWarning('Another tab changed checkpoints. Reload before saving or deleting them.');
+        return false;
+      }
+      const raw = exportCheckpointStore(next);
+      localStorage.setItem(CHECKPOINTS_KEY, raw);
+      checkpointTextReference.current = raw;
+      checkpointReference.current = next;
+      setCheckpoints(next);
+      setCheckpointWarning('');
+      return true;
+    } catch (error) {
+      setCheckpointWarning(error instanceof Error ? error.message : 'Checkpoints could not be saved. Existing data was left unchanged.');
+      return false;
+    }
+  }
+
+  function saveCheckpoint(name: string): boolean {
+    try {
+      const next = addCheckpoint(checkpointReference.current, name, bankReference.current, crypto.randomUUID(), new Date().toISOString());
+      const saved = persistCheckpoints(next);
+      if (saved) setFileMessage(`Checkpoint “${name.trim()}” saved locally. The working bank was not replaced.`);
+      return saved;
+    } catch (error) {
+      setCheckpointWarning(error instanceof Error ? error.message : 'The checkpoint could not be saved.');
+      return false;
+    }
+  }
+
+  function exportCheckpoints() {
+    try {
+      downloadText('offset-checkpoints.json', exportCheckpointStore(checkpointReference.current), 'application/json;charset=utf-8');
+      setFileError('');
+      setFileMessage('Checkpoint archive download started. It contains local bank snapshots, not radio settings uploaded to a device.');
+    } catch (error) { setFileError(error instanceof Error ? error.message : 'Could not export checkpoints.'); }
   }
 
   useEffect(() => {
@@ -116,6 +176,10 @@ export default function App() {
       if (event.storageArea !== localStorage) return;
       if (event.key === STORAGE_KEY && event.newValue !== savedTextReference.current) setTabConflict(true);
       if (event.key === null && savedTextReference.current !== null) setTabConflict(true);
+      if ((event.key === CHECKPOINTS_KEY || event.key === null) && event.newValue !== checkpointTextReference.current) {
+        setCheckpointBlocked(true);
+        setCheckpointWarning('Another tab changed checkpoints. Reload before saving or deleting them.');
+      }
     };
     window.addEventListener('storage', handleStorage);
     return () => window.removeEventListener('storage', handleStorage);
@@ -181,9 +245,26 @@ export default function App() {
       if (!setBank(current => ({ ...current, channels: [] }))) return;
       setDraft(null);
       setSelectedId(null);
-    } else {
+    } else if (pending.kind === 'delete') {
       if (!setBank(current => deleteChannel(current, pending.channel.id))) return;
       if (selectedId === pending.channel.id) setSelectedId(null);
+    } else if (pending.kind === 'checkpoint-restore' && pending.checkpoint) {
+      const restored = restoreCheckpoint(checkpointReference.current, pending.checkpoint.id);
+      if (!restored) { setCheckpointWarning('That checkpoint no longer exists. The working bank was not changed.'); setPending(null); return; }
+      if (!setBank(restored)) return;
+      setDraft(null);
+      setSelectedId(null);
+      setSearch('');
+      setFileMessage(`Loaded checkpoint “${pending.checkpoint.name}”. The checkpoint itself remains saved.`);
+      setView('channels');
+    } else if (pending.kind === 'checkpoint-delete' && pending.checkpoint) {
+      if (!persistCheckpoints(deleteCheckpoint(checkpointReference.current, pending.checkpoint.id))) return;
+      setFileMessage(`Deleted checkpoint “${pending.checkpoint.name}”. The working bank was not changed.`);
+    } else if (pending.kind === 'replace-checkpoints') {
+      if (!persistCheckpoints(emptyCheckpointStore())) return;
+      setCheckpointCorruptText(null);
+      setCheckpointBlocked(false);
+      setFileMessage('The unreadable checkpoint archive was replaced after confirmation. Your working bank was not changed.');
     }
     setPending(null);
   }
@@ -280,6 +361,18 @@ export default function App() {
         <label className="file-input-label">Offset JSON backup<input type="file" name="backup-file" aria-label="Offset JSON backup" accept=".json,application/json" disabled={fileBusy} onChange={event => { void chooseFile('json', event); }} /></label>
         <p className="field-help">Merging does not overwrite existing memories. Existing plan name and bounds stay unchanged. Conflicting slots are offered the next free slot for your review.</p>
       </section>
+      <CheckpointPanel
+        store={checkpoints}
+        blocked={checkpointBlocked}
+        warning={checkpointWarning}
+        corruptText={checkpointCorruptText}
+        onSave={saveCheckpoint}
+        onLoad={checkpoint => setPending({ kind: 'checkpoint-restore', checkpoint })}
+        onDelete={checkpoint => setPending({ kind: 'checkpoint-delete', checkpoint })}
+        onExport={exportCheckpoints}
+        onExportUnreadable={() => { if (checkpointCorruptText !== null) downloadText('offset-unreadable-checkpoints.json', checkpointCorruptText, 'application/json;charset=utf-8'); }}
+        onReplaceUnreadable={() => setPending({ kind: 'replace-checkpoints' })}
+      />
       {fileMessage && <p className="status-line" role="status">{fileMessage}</p>}
       {preview && <section className="import-preview" aria-label="Import preview">
         <div><p className="eyebrow">{preview.kind.toUpperCase()} PREVIEW</p><h3>{preview.filename}</h3></div>
@@ -332,7 +425,7 @@ export default function App() {
           </main>
         </div>
       )}
-      {!tabConflict && pending && <div className="dialog-backdrop"><dialog open aria-modal="true" role="alertdialog" aria-labelledby="confirmation-title" aria-describedby="confirmation-description" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setPending(null); } }}><p className="eyebrow">PLEASE CONFIRM</p><h2 id="confirmation-title">{pending.kind === 'reset' ? 'Reset this bank?' : `Delete ${pending.channel.name}?`}</h2><p id="confirmation-description">{pending.kind === 'reset' ? `This removes ${bank.channels.length} memories from this browser. Export a backup first if you may need them later.` : `This removes slot ${pending.channel.slot} from your local bank. It does not change any radio setting.`}</p><div className="button-row"><button className="button button--quiet" autoFocus type="button" onClick={() => setPending(null)}>{pending.kind === 'reset' ? 'Keep bank' : 'Keep memory'}</button><button className="button button--danger" type="button" onClick={confirmAction}>{pending.kind === 'reset' ? 'Reset all memories' : 'Delete memory'}</button></div></dialog></div>}
+      {!tabConflict && pending && <div className="dialog-backdrop"><dialog open aria-modal="true" role="alertdialog" aria-labelledby="confirmation-title" aria-describedby="confirmation-description" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setPending(null); } }}><p className="eyebrow">PLEASE CONFIRM</p><h2 id="confirmation-title">{pending.kind === 'reset' ? 'Reset this bank?' : pending.kind === 'delete' ? `Delete ${pending.channel.name}?` : pending.kind === 'checkpoint-restore' ? `Load checkpoint ${pending.checkpoint.name}?` : pending.kind === 'checkpoint-delete' ? `Delete checkpoint ${pending.checkpoint.name}?` : 'Replace unreadable checkpoints?'}</h2><p id="confirmation-description">{pending.kind === 'reset' ? `This removes ${bank.channels.length} memories from this browser. Export a backup first if you may need them later.` : pending.kind === 'delete' ? `This removes slot ${pending.channel.slot} from your local bank. It does not change any radio setting.` : pending.kind === 'checkpoint-restore' ? `This replaces your working bank’s memories, plan name and bounds with ${pending.checkpoint.bank.channels.length} saved ${pending.checkpoint.bank.channels.length === 1 ? 'memory' : 'memories'}. Unsubmitted editor content will close. The checkpoint and other snapshots remain saved.` : pending.kind === 'checkpoint-delete' ? `This deletes checkpoint “${pending.checkpoint.name}” from this browser. Your current working bank is not changed.` : 'This replaces only unreadable checkpoint data after your confirmation. Your working bank is unchanged. Download the unreadable text first if you may need it.'}</p>{pending.kind !== 'reset' && pending.kind !== 'delete' && checkpointWarning && <p className="plan-error" role="alert">{checkpointWarning}</p>}<div className="button-row"><button className="button button--quiet" autoFocus type="button" onClick={() => setPending(null)}>{pending.kind === 'reset' ? 'Keep bank' : pending.kind === 'delete' ? 'Keep memory' : pending.kind === 'checkpoint-restore' ? 'Keep current bank' : pending.kind === 'checkpoint-delete' ? 'Keep checkpoint' : 'Keep checkpoint data'}</button><button className="button button--danger" type="button" onClick={confirmAction}>{pending.kind === 'reset' ? 'Reset all memories' : pending.kind === 'delete' ? 'Delete memory' : pending.kind === 'checkpoint-restore' ? 'Load this checkpoint' : pending.kind === 'checkpoint-delete' ? 'Delete checkpoint' : 'Replace checkpoint data'}</button></div></dialog></div>}
       {fileError && <div className="floating-error" role="alert">{fileError}<button className="text-button" type="button" onClick={() => setFileError('')}>Dismiss</button></div>}
     </>
   );

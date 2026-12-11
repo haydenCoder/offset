@@ -14,6 +14,9 @@ Offset prepares a bounded channel-memory bank: receive frequency, duplex directi
 - Set optional plan name/bounds and mark entries outside the entered bounds. The app does not turn those bounds into a country or licence recommendation.
 - Import and export the bounded receive-frequency CHIRP-style CSV profile. CSV imports mint new internal IDs; preserved useful fields remain attached to the row.
 - Preserve bounded additional CSV columns, looking up canonical column names case-insensitively. Reject case-only header conflicts instead of producing duplicate columns or losing a value. Unsupported `DTCS` and `Cross` tone modes are rejected rather than silently approximated, and radio-specific fields are not presented as generically validated.
+- Save up to ten named, local channel-bank checkpoints with exact IDs and plan settings. Each save is independent of the working bank and survives reload; the separate checkpoint store is limited to 1 MiB.
+- Restore a checkpoint only after explicit confirmation, with the saved snapshot retained. Checkpoint deletion leaves the working bank unchanged. Another tab changing checkpoints blocks stale saves, while unreadable checkpoint data stays intact until explicit isolated recovery.
+- Export a separate checkpoint archive for inspection and safekeeping. Importing that archive is not implemented; bank JSON remains the merge/transfer format, not an automatic conversion of the checkpoint store.
 - Back up to strict versioned JSON. Preview before restoring: merge by ID without overwriting current records, restoring each record's original ID, slot, tones, exact frequency values and extra fields. Serialized UTF-8 JSON is limited to 1 MiB; merges and exports beyond that readable limit are rejected before they can become an unreadable bank.
 - Keep records in this browser and reopen the actual generated application shell offline after preparing it once online.
 
@@ -27,7 +30,7 @@ With no CTCSS tone, the export uses CHIRP's ordinary neutral `88.5` placeholder;
 
 ## Browser editing limits
 
-Use one editing tab. If another tab writes a newer bank, Offset blocks the stale tab from overwriting it. The blocked tab can export its own current bank as a JSON copy or reload the newer saved bank. Unsubmitted form-editor input is not included in that JSON copy; two independently edited tabs are not automatically merged.
+Use one editing tab. If another tab writes a newer bank, Offset blocks the stale tab from overwriting it. The blocked tab can export its own current bank as a JSON copy or reload the newer saved bank. Unsubmitted form-editor input is not included in that JSON copy or a checkpoint; two independently edited tabs are not automatically merged. Named checkpoints have their own storage key and the same stale-write protection. Loading replaces the working bank only after confirmation; it does not first invent an automatic backup or delete the named checkpoint.
 
 ## Reference context
 
@@ -44,10 +47,12 @@ npm run typecheck
 npm run build
 ```
 
-The current 66 unit/component tests cover Hz arithmetic, field and tone validation, exact identifier preservation, case-safe bounded CSV import/export, exact JSON preservation, readable size limits, non-destructive merge behavior, stale-tab conflict checks and the scoped service worker. GitHub Actions runs the same tests/build before publishing the static site.
+The current 74 unit/component tests cover Hz arithmetic, field and tone validation, exact identifier preservation, case-safe bounded CSV import/export, exact JSON preservation, readable size limits, non-destructive merge behavior, stale-tab conflict checks and the scoped service worker. GitHub Actions runs the same tests/build before publishing the static site.
 
 Production/local Chromium verification covered real channel entry with a persisted ID, CSV and JSON file downloads, deletion and restore with the same original ID/slot/offset, and cold offline navigation after HTTP-cache clearing. Two active same-origin document contexts also verified storage-event conflict blocking and a real JSON recovery download with the original ID. A real SVG document navigation did not replace the HTML shell; a subsequent offline navigation restored the app and its record. No RF or radio-command capability is claimed by these checks. The synthetic planning records are test fixtures, not radio contacts.
 
-The real screenshot is in `docs/images/001-production-bank.png`. The service worker caches only the matching application path, shell, manifest/icon and generated assets; it does not upload planning data. Hard-reload behavior is not used as a substitute for ordinary offline-navigation testing.
+Browser verification added a named checkpoint, reloaded it, deleted all working memories, restored the exact bank after confirmation, and verified the original channel ID plus an actual archive download. A second same-origin document saved a different checkpoint; the stale tab detected the storage event, disabled its save control, and did not replace the newer archive. Desktop and 390-pixel captures showed no page overflow, and checkpoint controls measured at least 44 pixels.
+
+Named-checkpoint screenshots are `docs/images/005-named-checkpoints.png` and `docs/images/006-checkpoint-mobile.png`. The real bank screenshot is in `docs/images/001-production-bank.png`. The service worker caches only the matching application path, shell, manifest/icon and generated assets; it does not upload planning data. Hard-reload behavior is not used as a substitute for ordinary offline-navigation testing.
 
 Implementation is AI-assisted with concrete source, test and browser verification. It is not represented as manually typed editor time, reviewed/approved radio behaviour, decoded reception or an on-air transmission. Logged project time is not automatically approved CQ reward time.
