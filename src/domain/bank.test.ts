@@ -42,6 +42,12 @@ describe('versioned channel-bank reliability', () => {
     expect(() => parseChannelBank(JSON.stringify(altered))).toThrow(/unsafe|extra|field/i);
   });
 
+  it('rejects a padded identifier rather than silently changing it during backup restore', () => {
+    const altered = JSON.parse(exportChannelBank(bank([channel('keep-id', 5)])));
+    altered.channels[0].id = ' keep-id';
+    expect(() => parseChannelBank(JSON.stringify(altered))).toThrow(/identifier/i);
+  });
+
   it('restores a deleted channel with its original identifier and slot', () => {
     const restored = parseChannelBank(exportChannelBank(bank([channel('keep-id', 5)])));
     const result = mergeChannelBanks(bank([]), restored);

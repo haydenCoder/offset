@@ -49,6 +49,12 @@ describe('Offset memory workbench', () => {
     });
   });
 
+  it('uses singular channel wording for a one-memory bank', () => {
+    seed();
+    render(<App />);
+    expect(screen.getByText('1 CHANNEL SAVED LOCALLY')).toBeInTheDocument();
+  });
+
   it('adds a valid memory with a standard tone and persists the complete bank', async () => {
     render(<App />);
     await addMemory();

@@ -76,8 +76,8 @@ function validSavedText(value: string, maxBytes = 1000): boolean {
 
 export function normalizeChannel(draft: ChannelDraft): ValidationResult<Channel> {
   const errors: ChannelErrors = {};
-  const id = draft.id?.trim() || globalThis.crypto.randomUUID();
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(id)) errors.id = 'Keep the memory identifier to 80 safe ASCII characters.';
+  const id = draft.id ?? globalThis.crypto.randomUUID();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(id)) errors.id = 'Memory identifier has an invalid format; it will not be silently rewritten.';
 
   const slotText = String(draft.slot).trim();
   const slot = /^\d{1,3}$/.test(slotText) ? Number(slotText) : NaN;

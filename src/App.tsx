@@ -276,7 +276,7 @@ export default function App() {
           </aside>
           <main className="main-workspace">
             {view === 'channels' ? <>
-              <div className="workspace-heading"><div><p className="eyebrow">FREQUENCY / DUPLEX / TONES</p><h2>Memory bank</h2></div><span>{bank.channels.length} CHANNELS SAVED LOCALLY</span></div>
+              <div className="workspace-heading"><div><p className="eyebrow">FREQUENCY / DUPLEX / TONES</p><h2>Memory bank</h2></div><span>{bank.channels.length} {bank.channels.length === 1 ? 'CHANNEL' : 'CHANNELS'} SAVED LOCALLY</span></div>
               <p className="plain-intro">Prepare the values you want to check. Offset calculates a TX frequency from the plan, not from a live radio.</p>
               {draft && <ChannelEditor draft={draft} errors={formErrors} onChange={(field, value) => setDraft(current => current ? { ...current, [field]: value } : current)} onSubmit={saveMemory} onCancel={() => { setDraft(null); setFormErrors({}); }} />}
               {selectedChannel && <FrequencyDiagram channel={selectedChannel} minimumHz={bank.minimumHz} maximumHz={bank.maximumHz} />}
