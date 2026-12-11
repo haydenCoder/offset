@@ -12,6 +12,7 @@ function harness() {
   const deleted: string[] = [];
   const listeners = new Map<string, Function>();
   let online = true;
+  let nextResponse: Response | undefined;
   const html = '<script type="module" src="./assets/runtime-generated.js"></script><link rel="stylesheet" href="./assets/runtime-generated.css">';
   const cache = {
     put: async (path: string, value: Response) => { records.set(new URL(path, origin).href, value.clone()); },
@@ -35,6 +36,11 @@ function harness() {
     },
     fetch: async () => {
       if (!online) throw new Error('Simulated offline network');
+      if (nextResponse) {
+        const response = nextResponse;
+        nextResponse = undefined;
+        return response;
+      }
       return new Response(html, { headers: { 'Content-Type': 'text/html;charset=utf-8' } });
     },
   };
@@ -42,6 +48,7 @@ function harness() {
   return {
     listeners, deleted, records,
     offline: () => { online = false; },
+    respondNext: (response: Response) => { nextResponse = response; },
     async fireFetch(url: string, mode = 'cors') {
       const request = new Request(url);
       Object.defineProperty(request, 'mode', { value: mode });
@@ -67,7 +74,7 @@ describe('Offset service worker', () => {
     expect(waiting).toBeDefined();
     await waiting;
     await activate(app);
-    expect(app.deleted).toEqual(['offset-shell-old']);
+    expect(app.deleted).toEqual(['offset-shell-old', 'offset-shell-v1']);
     const keys = [...app.records.keys()];
     expect(keys).toContain('https://haydencoder.github.io/offset/assets/runtime-generated.js');
     expect(keys).toContain('https://haydencoder.github.io/offset/assets/runtime-generated.css');
@@ -83,6 +90,22 @@ describe('Offset service worker', () => {
     app.offline();
     const response = await app.fireFetch('https://haydencoder.github.io/offset/?visit=offline', 'navigate');
     expect(response?.status).toBe(200);
+    expect(await response?.text()).toContain('runtime-generated.js');
+  });
+
+  it('does not let another navigated resource replace the offline application shell', async () => {
+    const app = harness();
+    let waiting: Promise<unknown> | undefined;
+    app.listeners.get('install')?.({ waitUntil: (promise: Promise<unknown>) => { waiting = promise; } });
+    await waiting;
+    await activate(app);
+    app.respondNext(new Response('<svg xmlns="http://www.w3.org/2000/svg"><rect /></svg>', {
+      headers: { 'Content-Type': 'image/svg+xml' },
+    }));
+    await app.fireFetch('https://haydencoder.github.io/offset/icon.svg', 'navigate');
+    app.offline();
+    const response = await app.fireFetch('https://haydencoder.github.io/offset/', 'navigate');
+    expect(response?.headers.get('content-type')).toContain('text/html');
     expect(await response?.text()).toContain('runtime-generated.js');
   });
 

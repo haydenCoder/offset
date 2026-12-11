@@ -73,6 +73,21 @@ describe('versioned channel-bank reliability', () => {
     expect(() => mergeChannelBanks(bank([source]), bank([channel('same', 1, 'Different', '145.500000')]))).toThrow(/conflict|identifier|i d/i);
   });
 
+  it('rejects a merged bank that would exceed the readable JSON size limit', () => {
+    const makeLargeBank = (prefix: string, firstSlot: number) => bank(Array.from({ length: 9 }, (_, index) => {
+      const extraCsv = Object.fromEntries(Array.from({ length: 60 }, (__, field) => [
+        `VendorField${field + 1}`, 'x'.repeat(1000),
+      ]));
+      const candidate = { ...channel(`${prefix}-${index + 1}`, firstSlot + index), extraCsv };
+      return candidate;
+    }));
+    const first = makeLargeBank('first', 1);
+    const second = makeLargeBank('second', 10);
+    expect(parseChannelBank(exportChannelBank(first))).toEqual(first);
+    expect(parseChannelBank(exportChannelBank(second))).toEqual(second);
+    expect(() => mergeChannelBanks(first, second)).toThrow(/1 MiB|size|limit/i);
+  });
+
   it('limits total channels and never fills the slot limit beyond its bound', () => {
     const full = Array.from({ length: 256 }, (_, index) => channel(`id-${index}`, index + 1));
     expect(() => mergeChannelBanks(bank(full), bank([channel('one-more', 1)]))).toThrow(/slot|256/i);

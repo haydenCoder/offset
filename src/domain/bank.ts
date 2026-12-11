@@ -1,5 +1,7 @@
 import { formatMHz, MAX_CHANNELS, normalizeChannel, type Channel, type ChannelDraft, type ValidationResult } from './channels';
 
+export const MAX_CHANNEL_BANK_BYTES = 1024 * 1024;
+
 export interface ChannelBank {
   schema: 'offset.channel-bank';
   version: 1;
@@ -70,7 +72,7 @@ function restoreChannel(value: unknown): Channel {
 }
 
 export function parseChannelBank(textValue: string): ChannelBank {
-  if (new TextEncoder().encode(textValue).length > 1024 * 1024) throw new RangeError('Channel backups are limited to 1 MiB.');
+  if (new TextEncoder().encode(textValue).length > MAX_CHANNEL_BANK_BYTES) throw new RangeError('Channel backups are limited to 1 MiB.');
   const parsed: unknown = JSON.parse(textValue);
   if (!isRecord(parsed) || parsed.schema !== 'offset.channel-bank') throw new TypeError('This is not an Offset channel bank.');
   if (parsed.version !== 1) throw new TypeError('This Offset backup version is not supported.');
@@ -93,7 +95,7 @@ export function parseChannelBank(textValue: string): ChannelBank {
 }
 
 export function exportChannelBank(bank: ChannelBank): string {
-  return JSON.stringify({
+  const serialized = JSON.stringify({
     schema: bank.schema,
     version: bank.version,
     name: bank.name,
@@ -101,6 +103,10 @@ export function exportChannelBank(bank: ChannelBank): string {
     maximumHz: bank.maximumHz,
     channels: [...bank.channels].sort((a, b) => a.slot - b.slot),
   }, null, 2) + '\n';
+  if (new TextEncoder().encode(serialized).length > MAX_CHANNEL_BANK_BYTES) {
+    throw new RangeError('The resulting channel bank exceeds the 1 MiB limit that Offset can reload. Nothing was saved or exported; use a smaller import or fewer imported fields.');
+  }
+  return serialized;
 }
 
 function identity(channel: Channel): string {
@@ -141,7 +147,9 @@ export function mergeChannelBanks(current: ChannelBank, incoming: ChannelBank): 
     usedSlots.add(slot);
     existing.set(record.id, record);
   }
-  return { bank: { ...current, channels: [...current.channels, ...added] }, added, skipped, relocated };
+  const result = { bank: { ...current, channels: [...current.channels, ...added] }, added, skipped, relocated };
+  exportChannelBank(result.bank);
+  return result;
 }
 
 export function upsertChannel(bank: ChannelBank, channel: Channel): ValidationResult<ChannelBank> {

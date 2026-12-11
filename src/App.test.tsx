@@ -115,6 +115,45 @@ describe('Offset memory workbench', () => {
     await waitFor(() => expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').channels).toHaveLength(0));
   });
 
+  it('stops a stale tab from overwriting a bank saved in another tab', async () => {
+    seed();
+    render(<App />);
+    const newest = JSON.parse(localStorage.getItem(KEY) ?? '{}');
+    newest.name = 'Saved by the first tab';
+    localStorage.setItem(KEY, JSON.stringify(newest));
+    fireEvent.change(screen.getByLabelText('Bank name'), { target: { value: 'Attempt from stale tab' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save plan settings' }));
+    expect(await screen.findByRole('heading', { name: 'Another tab changed this bank' })).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').name).toBe('Saved by the first tab');
+    expect(screen.queryByRole('button', { name: 'Add memory' })).toBeNull();
+  });
+
+  it('reports a storage event and keeps the newer saved bank when exporting the stale tab copy', async () => {
+    seed();
+    render(<App />);
+    const older = localStorage.getItem(KEY) ?? '';
+    const newer = JSON.parse(older);
+    newer.name = 'Newer bank from the other tab';
+    const newerText = JSON.stringify(newer);
+    localStorage.setItem(KEY, newerText);
+    const created: Blob[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => {
+      if (!(blob instanceof Blob)) throw new TypeError('Expected a Blob');
+      created.push(blob);
+      return 'blob:stale-copy';
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    fireEvent(window, new StorageEvent('storage', {
+      key: KEY, oldValue: older, newValue: newerText, storageArea: localStorage,
+    }));
+    expect(await screen.findByRole('heading', { name: 'Another tab changed this bank' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Export this tab’s JSON copy' }));
+    expect(created).toHaveLength(1);
+    const payload = JSON.parse(await created[0].text());
+    expect(payload.channels[0]).toMatchObject({ id: 'alpha', slot: 1, name: 'Memory A' });
+    expect(localStorage.getItem(KEY)).toBe(newerText);
+  });
+
   it('shows a storage failure instead of pretending every save persisted', async () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Quota full', 'QuotaExceededError'); });
     render(<App />);

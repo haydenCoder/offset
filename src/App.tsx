@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type SetStateAction } from 'react';
 import { ChannelEditor } from './components/ChannelEditor';
 import { FrequencyDiagram } from './components/FrequencyDiagram';
 import { deleteChannel, exportChannelBank, mergeChannelBanks, moveChannel, parseChannelBank, upsertChannel, type ChannelBank, type MergeResult } from './domain/bank';
@@ -26,6 +26,11 @@ function loadBank() {
   } catch { return { bank: emptyBank(), corruptText: null, warning: 'Browser storage is unavailable. Changes are saved only for this session; export a backup.' }; }
 }
 
+function storedBankText(): { value: string | null; available: boolean } {
+  try { return { value: localStorage.getItem(STORAGE_KEY), available: true }; }
+  catch { return { value: null, available: false }; }
+}
+
 function draftFrom(channel: Channel): ChannelDraft {
   return { ...channel, rxMHz: formatMHz(channel.rxHz), offsetMHz: formatMHz(channel.offsetHz), txToneHz: String(channel.txToneHz), rxToneHz: String(channel.rxToneHz), slot: String(channel.slot), extraCsv: { ...channel.extraCsv } };
 }
@@ -50,8 +55,9 @@ function toneLabel(channel: Channel): string {
 
 export default function App() {
   const [initial] = useState(loadBank);
-  const [bank, setBank] = useState(initial.bank);
+  const [bank, setBankState] = useState(initial.bank);
   const [corruptText, setCorruptText] = useState(initial.corruptText);
+  const [tabConflict, setTabConflict] = useState(false);
   const [warning, setWarning] = useState(initial.warning);
   const [view, setView] = useState<View>('channels');
   const [draft, setDraft] = useState<ChannelDraft | null>(null);
@@ -69,16 +75,51 @@ export default function App() {
   const [fileBusy, setFileBusy] = useState(false);
   const [replaceAcknowledged, setReplaceAcknowledged] = useState(false);
   const bankReference = useRef(bank);
+  const savedTextReference = useRef(storedBankText().value);
   const readSequence = useRef(0);
   bankReference.current = bank;
 
+  function setBank(action: SetStateAction<ChannelBank>): boolean {
+    const candidate = typeof action === 'function' ? action(bankReference.current) : action;
+    try { exportChannelBank(candidate); }
+    catch (error) {
+      setWarning(error instanceof Error ? error.message : 'The change could not be saved.');
+      return false;
+    }
+    const stored = storedBankText();
+    if (stored.available && savedTextReference.current !== stored.value) {
+      setTabConflict(true);
+      return false;
+    }
+    bankReference.current = candidate;
+    setBankState(candidate);
+    return true;
+  }
+
   useEffect(() => {
     if (corruptText !== null) return;
+    const stored = storedBankText();
+    if (stored.available && savedTextReference.current !== stored.value) {
+      setTabConflict(true);
+      return;
+    }
     try {
-      localStorage.setItem(STORAGE_KEY, exportChannelBank(bank));
+      const serialized = exportChannelBank(bank);
+      localStorage.setItem(STORAGE_KEY, serialized);
+      savedTextReference.current = serialized;
       setWarning('');
     } catch { setWarning('This change is saved only for this session. Export a JSON backup before closing the browser.'); }
   }, [bank, corruptText]);
+
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage) return;
+      if (event.key === STORAGE_KEY && event.newValue !== savedTextReference.current) setTabConflict(true);
+      if (event.key === null && savedTextReference.current !== null) setTabConflict(true);
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
 
   useEffect(() => { setPlanNameDraft(bank.name); }, [bank.name]);
   useEffect(() => { setMinimumDraft(bank.minimumHz === null ? '' : formatMHz(bank.minimumHz)); }, [bank.minimumHz]);
@@ -128,7 +169,7 @@ export default function App() {
     }
     const result = upsertChannel(bank, normalized.value);
     if (!result.ok) { setFormErrors(result.errors); return; }
-    setBank(result.value);
+    if (!setBank(result.value)) return;
     setSelectedId(normalized.value.id);
     setDraft(null);
     setFormErrors({});
@@ -137,11 +178,11 @@ export default function App() {
   function confirmAction() {
     if (!pending) return;
     if (pending.kind === 'reset') {
-      setBank(current => ({ ...current, channels: [] }));
+      if (!setBank(current => ({ ...current, channels: [] }))) return;
       setDraft(null);
       setSelectedId(null);
     } else {
-      setBank(current => deleteChannel(current, pending.channel.id));
+      if (!setBank(current => deleteChannel(current, pending.channel.id))) return;
       if (selectedId === pending.channel.id) setSelectedId(null);
     }
     setPending(null);
@@ -212,7 +253,7 @@ export default function App() {
       return;
     }
     if (preview.merge.added.length === 0) return;
-    setBank(preview.merge.bank);
+    if (!setBank(preview.merge.bank)) return;
     setSelectedId(preview.merge.added[preview.merge.added.length - 1].id);
     setFileMessage(`Imported ${preview.merge.added.length} ${preview.merge.added.length === 1 ? 'memory' : 'memories'}; existing records were kept.`);
     setPreview(null);
@@ -254,7 +295,9 @@ export default function App() {
     <>
       <header className="app-header"><div className="brand"><span className="brand-bars" aria-hidden="true">▥</span><div><h1>Offset</h1><p>CHANNEL-MEMORY PLANNER</p></div></div><div className="local-readout"><span className="local-dot" /> LOCAL PLANNER<span className="header-count">{bank.channels.length} {bank.channels.length === 1 ? 'memory' : 'memories'}</span></div></header>
       {warning && <div className="storage-warning" role="status">{warning}<button className="button button--small" type="button" onClick={exportJson}>Export JSON backup</button></div>}
-      {corruptText !== null ? (
+      {tabConflict ? (
+        <main className="recovery-panel" role="alert"><p className="eyebrow">LOCAL STORAGE CONFLICT</p><h2>Another tab changed this bank</h2><p>Offset stopped this tab from overwriting the newer stored bank. Export this tab’s current bank as a JSON copy or reload the newer saved bank before editing again. Unsubmitted editor input is not included in the JSON copy; independently edited tabs are not merged automatically.</p><div className="button-row"><button className="button button--quiet" type="button" onClick={exportJson}>Export this tab’s JSON copy</button><button className="button button--primary" type="button" onClick={() => window.location.reload()}>Reload saved bank</button></div></main>
+      ) : corruptText !== null ? (
         <main className="recovery-panel"><p className="eyebrow">DATA RECOVERY</p><h2>Stored bank needs attention</h2><p>This browser contains data Offset cannot safely read. I have not overwritten it.</p><pre>{corruptText.slice(0, 600)}</pre><button className="button button--primary" type="button" onClick={() => downloadText('offset-unreadable-backup.json', corruptText, 'application/json;charset=utf-8')}>Download unreadable backup</button><label><input type="checkbox" checked={replaceAcknowledged} onChange={event => setReplaceAcknowledged(event.target.checked)} />I understand that replacing it discards the unreadable bank in this browser.</label><button className="button button--danger" type="button" disabled={!replaceAcknowledged} onClick={() => { setBank(emptyBank()); setCorruptText(null); }}>Replace stored bank</button></main>
       ) : (
         <div className="app-frame" inert={pending !== null}>
@@ -289,7 +332,7 @@ export default function App() {
           </main>
         </div>
       )}
-      {pending && <div className="dialog-backdrop"><dialog open aria-modal="true" role="alertdialog" aria-labelledby="confirmation-title" aria-describedby="confirmation-description" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setPending(null); } }}><p className="eyebrow">PLEASE CONFIRM</p><h2 id="confirmation-title">{pending.kind === 'reset' ? 'Reset this bank?' : `Delete ${pending.channel.name}?`}</h2><p id="confirmation-description">{pending.kind === 'reset' ? `This removes ${bank.channels.length} memories from this browser. Export a backup first if you may need them later.` : `This removes slot ${pending.channel.slot} from your local bank. It does not change any radio setting.`}</p><div className="button-row"><button className="button button--quiet" autoFocus type="button" onClick={() => setPending(null)}>{pending.kind === 'reset' ? 'Keep bank' : 'Keep memory'}</button><button className="button button--danger" type="button" onClick={confirmAction}>{pending.kind === 'reset' ? 'Reset all memories' : 'Delete memory'}</button></div></dialog></div>}
+      {!tabConflict && pending && <div className="dialog-backdrop"><dialog open aria-modal="true" role="alertdialog" aria-labelledby="confirmation-title" aria-describedby="confirmation-description" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setPending(null); } }}><p className="eyebrow">PLEASE CONFIRM</p><h2 id="confirmation-title">{pending.kind === 'reset' ? 'Reset this bank?' : `Delete ${pending.channel.name}?`}</h2><p id="confirmation-description">{pending.kind === 'reset' ? `This removes ${bank.channels.length} memories from this browser. Export a backup first if you may need them later.` : `This removes slot ${pending.channel.slot} from your local bank. It does not change any radio setting.`}</p><div className="button-row"><button className="button button--quiet" autoFocus type="button" onClick={() => setPending(null)}>{pending.kind === 'reset' ? 'Keep bank' : 'Keep memory'}</button><button className="button button--danger" type="button" onClick={confirmAction}>{pending.kind === 'reset' ? 'Reset all memories' : 'Delete memory'}</button></div></dialog></div>}
       {fileError && <div className="floating-error" role="alert">{fileError}<button className="text-button" type="button" onClick={() => setFileError('')}>Dismiss</button></div>}
     </>
   );

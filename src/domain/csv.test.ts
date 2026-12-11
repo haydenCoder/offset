@@ -10,6 +10,20 @@ function makeChannel(overrides: Partial<ChannelDraft> = {}): Channel {
 }
 
 describe('bounded CHIRP-style CSV interchange', () => {
+  it('preserves case variants of canonical CSV columns when exporting', () => {
+    const imported = parseMemoryCsv('Name,Frequency,Mode,power\nAlpha,145.500000,FM,Low\n');
+    expect(imported[0].extraCsv.power).toBe('Low');
+    const exported = exportMemoryCsv(imported);
+    const restored = parseMemoryCsv(exported);
+    expect(restored[0].extraCsv.Power).toBe('Low');
+  });
+
+  it('rejects case-only CSV header conflicts across merged records', () => {
+    const first = makeChannel({ id: 'first-csv', extraCsv: { foo: 'first' } });
+    const second = makeChannel({ id: 'second-csv', extraCsv: { Foo: 'second' } });
+    expect(() => exportMemoryCsv([first, second])).toThrow(/case|conflict|duplicate/i);
+  });
+
   it('writes receive-frequency and six-decimal header fields', () => {
     const text = exportMemoryCsv([makeChannel()]);
     expect(text.startsWith('Location,Name,Frequency,Duplex,Offset,Tone,rToneFreq,cToneFreq,')).toBe(true);

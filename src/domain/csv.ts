@@ -49,7 +49,18 @@ function csvCell(value: string, protectFormula = false): string {
 }
 
 export function exportMemoryCsv(channels: Channel[]): string {
-  const extraHeaders = [...new Set(channels.flatMap(channel => Object.keys(channel.extraCsv)))]
+  const collected = new Map<string, string>();
+  for (const channel of channels) {
+    for (const header of Object.keys(channel.extraCsv)) {
+      const normalized = header.toLowerCase();
+      const existing = collected.get(normalized);
+      if (existing !== undefined && existing !== header) {
+        throw new TypeError(`CSV column names conflict when compared without case: ${existing} and ${header}. Nothing was exported; use a JSON backup or rename the column.`);
+      }
+      if (existing === undefined) collected.set(normalized, header);
+    }
+  }
+  const extraHeaders = [...collected.values()]
     .filter(header => !knownHeaderNames.has(header.toLowerCase()))
     .sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
   const headers = [...baseHeaders, ...extraHeaders];
@@ -66,7 +77,8 @@ export function exportMemoryCsv(channels: Channel[]): string {
       Mode: channel.mode,
       Comment: channel.comment,
     };
-    return headers.map(header => csvCell(values[header] ?? channel.extraCsv[header] ?? '', header === 'Comment' || !Object.hasOwn(values, header))).join(',');
+    const extraValues = new Map(Object.entries(channel.extraCsv).map(([key, value]) => [key.toLowerCase(), value]));
+    return headers.map(header => csvCell(values[header] ?? extraValues.get(header.toLowerCase()) ?? '', header === 'Comment' || !Object.hasOwn(values, header))).join(',');
   });
   return headers.map(value => csvCell(value)).join(',') + '\r\n' + rows.map(row => row + '\r\n').join('');
 }
