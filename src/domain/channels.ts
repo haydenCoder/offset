@@ -84,8 +84,8 @@ export function normalizeChannel(draft: ChannelDraft): ValidationResult<Channel>
   if (!Number.isInteger(slot) || slot < 1 || slot > MAX_CHANNELS) errors.slot = `Use a memory slot from 1 to ${MAX_CHANNELS}.`;
 
   const name = draft.name.trim();
-  if (!/^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,23}$/.test(name)) {
-    errors.name = 'Use 1–24 ASCII letters, numbers, spaces, dots, slashes, underscores or hyphens, beginning with a letter or number.';
+  if (!/^[A-Za-z0-9][A-Za-z0-9.,/_ -]{0,23}$/.test(name)) {
+    errors.name = 'Use 1–24 ASCII letters, numbers, spaces, commas, dots, slashes, underscores or hyphens, beginning with a letter or number.';
   }
 
   let rxHz = 0;
@@ -143,9 +143,37 @@ export function normalizeChannel(draft: ChannelDraft): ValidationResult<Channel>
     extraCsv[key] = value;
   }
 
-  if (Object.keys(errors).length) return { ok: false, errors };
-  return { ok: true, value: {
+  const channel: Channel = {
     id, slot, name, rxHz, duplex, offsetHz, toneMode, txToneHz, rxToneHz,
     mode: draft.mode as AnalogMode, comment, extraCsv,
-  } };
+  };
+  if (Object.keys(errors).length === 0) {
+    try { deriveTxHz(channel); }
+    catch { errors.txHz = 'Computed transmit frequency must be between 0.001 and 3000 MHz.'; }
+  }
+  if (Object.keys(errors).length) return { ok: false, errors };
+  return { ok: true, value: channel };
+}
+
+export function deriveTxHz(channel: Channel): number | null {
+  let txHz: number | null;
+  switch (channel.duplex) {
+    case '': txHz = channel.rxHz; break;
+    case '+': txHz = channel.rxHz + channel.offsetHz; break;
+    case '-': txHz = channel.rxHz - channel.offsetHz; break;
+    case 'split': txHz = channel.offsetHz; break;
+    case 'off': txHz = null; break;
+    default: throw new RangeError('Unsupported duplex setting.');
+  }
+  if (txHz !== null && (txHz < 1_000 || txHz > 3_000_000_000)) {
+    throw new RangeError('Computed transmit frequency must be between 0.001 and 3000 MHz.');
+  }
+  return txHz;
+}
+
+export function formatMHz(hertz: number): string {
+  if (!Number.isSafeInteger(hertz) || hertz < 0 || hertz > 3_000_000_000) {
+    throw new RangeError('Expected a bounded integer hertz value.');
+  }
+  return Math.floor(hertz / 1_000_000) + '.' + (hertz % 1_000_000).toString().padStart(6, '0');
 }
