@@ -40,7 +40,7 @@ npm run typecheck
 npm run build
 ```
 
-The current 58 unit/component tests cover Hz arithmetic, field and tone validation, bounded CSV import/export, exact JSON preservation, non-destructive merge behavior and the scoped service worker. GitHub Actions runs the same tests/build before publishing the static site.
+The current 60 unit/component tests cover Hz arithmetic, field and tone validation, exact identifier preservation, bounded CSV import/export, exact JSON preservation, non-destructive merge behavior and the scoped service worker. GitHub Actions runs the same tests/build before publishing the static site.
 
 Production browser verification covered real channel entry with a persisted ID, CSV and JSON file downloads with exact byte counts, deletion and restore with the same original ID/slot/offset, a normal HTTP-cache-cleared offline reload and a subsequent offline navigation. No RF or radio-command capability is claimed by these checks. The reviewed synthetic planning record is clearly identified as a software fixture.
 
